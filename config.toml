@@ -54,6 +54,8 @@ model = "claude-opus-5-5"
 effort = "low"              # low keeps each decision fast; raise it for harder objectives
 send_screenshot = true      # attach a shrunken screenshot to each decision
 history_length = 15         # how many past directives the model is shown
+memory_file = "memory.md"   # lessons the model chose to keep across sessions
+memory_length = 60          # how many of the newest lessons it is shown
 
 # Named keys the model may tap with the "press" directive. Bind them in game.
 [agent.keys]
@@ -74,3 +76,13 @@ wait_seconds = 30
 # Optional named map positions (x, y) the model can walk to.
 [places]
 # "quest giver" = [0.4321, 0.6789]
+
+# --- Session logs (state, keys, directives, outcomes) used for later training ---
+[log]
+dir = "logs"
+state_hz = 20               # how many decoded states per second to write
+
+# --- Recording your own play (python -m magebot record-play) ---
+[record]
+# Recorded in addition to every key bound above. Keys not listed are ignored.
+extra_keys = ["s", "q", "e", "x", "shift", "ctrl", "alt"]

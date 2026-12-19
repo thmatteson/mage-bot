@@ -9,8 +9,10 @@
 -- Cell 5  R,G facing as 16-bit fraction of 2*pi   B 1 if position valid
 -- Cell 6  spell-ready bits, slot 0 = lowest bit of B
 -- Cell 7  R player buff bits   G target debuff bits   B 0
--- Cell 8  R,G 16-bit sum of all bytes in cells 1..7   B 0x5A
--- Cell 9  cyan end marker
+-- Cell 8  experience as 24-bit fraction of the current level
+-- Cell 9  money in copper, 24-bit, capped
+-- Cell 10 R,G 16-bit sum of all bytes in cells 1..9   B 0x5A
+-- Cell 11 cyan end marker
 
 -- Edit these lists to match your character. Order matters: it must be the
 -- same order as [spells], [buffs] and [debuffs] in config.toml.
@@ -20,7 +22,7 @@ MageBotState_Debuffs = { "Frostbolt", "Frost Nova" }
 -- Spell used for the "target in range" bit.
 MageBotState_RangeSpell = "Frostbolt"
 
-local CELLS = 10
+local CELLS = 12
 local CELL_SIZE = 8
 local UPDATE_INTERVAL = 0.05
 
@@ -144,8 +146,16 @@ local function update()
         hasTarget and bits(MageBotState_Debuffs, function(n) return hasAura(UnitDebuff, "target", n) end) % 256 or 0,
         0)
 
+    local xpMax = UnitXPMax and UnitXPMax("player") or 0
+    local xp = 0
+    if xpMax > 0 then xp = UnitXP("player") / xpMax end
+    set(8, split24(math.floor(xp * 16777215 + 0.5)))
+    local money = GetMoney and GetMoney() or 0
+    if money > 16777215 then money = 16777215 end
+    set(9, split24(money))
+
     local total = sum
-    paint(cells[8], math.floor(total / 256) % 256, total % 256, 90)
+    paint(cells[10], math.floor(total / 256) % 256, total % 256, 90)
 end
 
 local elapsed = 0

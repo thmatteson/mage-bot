@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-CELLS = 10
+CELLS = 12
 START_MARKER = (255, 0, 255)
 END_MARKER = (0, 255, 255)
 CHECK_CONSTANT = 0x5A
@@ -40,6 +40,8 @@ class State:
     spell_bits: int
     buff_bits: int
     debuff_bits: int
+    xp: float = 0.0   # fraction of the current level, 0..1
+    money: int = 0    # copper
 
     def spell_ready(self, slot: int) -> bool:
         return bool(self.spell_bits >> slot & 1)
@@ -108,14 +110,14 @@ def read_cells(img: np.ndarray, strip: Strip) -> list[tuple[int, int, int]] | No
 
 
 def decode_cells(cells: list[tuple[int, int, int]]) -> State | None:
-    """Turn ten RGB cells into a State, or None if markers or checksum fail."""
+    """Turn the RGB cells into a State, or None if markers or checksum fail."""
     if len(cells) != CELLS:
         return None
     for got, want in ((cells[0], START_MARKER), (cells[-1], END_MARKER)):
         if max(abs(a - b) for a, b in zip(got, want)) > MARKER_TOLERANCE:
             return None
-    total = sum(sum(c) for c in cells[1:8])
-    chk = cells[8]
+    total = sum(sum(c) for c in cells[1:10])
+    chk = cells[10]
     if chk[2] != CHECK_CONSTANT or chk[0] * 256 + chk[1] != total % 65536:
         return None
 
@@ -137,6 +139,7 @@ def decode_cells(cells: list[tuple[int, int, int]]) -> State | None:
         position_valid=bool(cells[5][2]),
         spell_bits=u24(cells[6]),
         buff_bits=cells[7][0], debuff_bits=cells[7][1],
+        xp=u24(cells[8]) / 16777215, money=u24(cells[9]),
     )
 
 

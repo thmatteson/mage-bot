@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 from dataclasses import asdict
+from pathlib import Path
 from typing import Literal
 
 import anthropic
@@ -40,6 +41,11 @@ creatures, and open windows.
 
 The `note` field is your memory: it is shown back to you in the log on later calls. Use it to record \
 what you just learned and what you intend next, in a sentence or two.
+
+The `remember` field is long-term memory: anything you put there is saved to a file and shown to you \
+in every later session. Use it rarely, for durable facts that would save time or a death next time, \
+such as a route around an obstacle, a spot that is dangerous at this level, or where a vendor stands. \
+Include coordinates where they help. Leave it empty otherwise.
 """
 
 
@@ -50,15 +56,42 @@ class DirectiveModel(BaseModel):
     key: str
     seconds: float
     note: str
+    remember: str
 
 
 class DirectorError(Exception):
     pass
 
 
+class Memory:
+    """Lessons the director chose to keep, one per line in a text file."""
+
+    def __init__(self, path: str | Path | None, frozen: bool = False):
+        self.path = Path(path) if path else None
+        self.frozen = frozen
+        self.lessons: list[str] = []
+        if self.path and self.path.exists():
+            for line in self.path.read_text(encoding="utf-8").splitlines():
+                line = line.strip().removeprefix("- ").strip()
+                if line:
+                    self.lessons.append(line)
+
+    def add(self, text: str) -> bool:
+        """Save a lesson. Returns False when frozen, empty or already known."""
+        text = " ".join(text.split())
+        if self.frozen or not text or text in self.lessons:
+            return False
+        self.lessons.append(text)
+        if self.path:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(f"- {text}\n")
+        return True
+
+
 def state_summary(s: State) -> dict:
     d = asdict(s)
-    d["x"], d["y"] = round(s.x, 4), round(s.y, 4)
+    d["x"], d["y"], d["xp"] = round(s.x, 4), round(s.y, 4), round(s.xp, 3)
     d["facing_degrees"] = round(s.facing * 180 / 3.141592653589793)
     for k in ("facing", "spell_bits", "buff_bits", "debuff_bits"):
         d.pop(k)
@@ -66,12 +99,14 @@ def state_summary(s: State) -> dict:
 
 
 class Director:
-    def __init__(self, config: dict, goal: str, notes: str = "", client=None):
+    def __init__(self, config: dict, goal: str, notes: str = "", memory: Memory | None = None, client=None):
         a = config["agent"]
         self.model = a["model"]
         self.effort = a["effort"]
         self.history_length = a["history_length"]
+        self.memory_length = a["memory_length"]
         self.goal = goal
+        self.memory = memory or Memory(None)
         self.client = client or anthropic.Anthropic()
         background = [f"Allowed key names for press: {', '.join(sorted(a['keys'])) or 'none'}."]
         places = config.get("places", {})
@@ -93,8 +128,10 @@ class Director:
                 "data": base64.standard_b64encode(png).decode("ascii"),
             }})
         log = "\n".join(history[-self.history_length:]) or "(nothing yet)"
+        lessons = "\n".join(f"- {x}" for x in self.memory.lessons[-self.memory_length:]) or "(none)"
         content.append({"type": "text", "text": (
             f"Objective: {self.goal}\n\n"
+            f"Lessons saved from earlier sessions:\n{lessons}\n\n"
             f"Recent directives and outcomes, oldest first:\n{log}\n\n"
             f"Current state:\n{json.dumps(state_summary(state))}\n\n"
             "Choose the next directive."

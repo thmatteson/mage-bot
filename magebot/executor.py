@@ -23,6 +23,7 @@ class Directive:
     key: str = ""
     seconds: float = 0.0
     note: str = ""
+    remember: str = ""
 
     def describe(self) -> str:
         if self.action == "go_to":

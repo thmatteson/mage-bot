@@ -1,4 +1,4 @@
-"""Command line: watch the state, record a route, run the scripted bot, or run the agent."""
+"""Command line: watch the state, record routes or human play, run the scripted bot or the agent."""
 from __future__ import annotations
 
 import argparse
@@ -10,11 +10,12 @@ from pathlib import Path
 from .brain import Brain
 from .nav import Navigator, distance
 from .protocol import decode
+from .session import SessionLog
 
 
 def load_config(path: str) -> dict:
     with open(path, "rb") as f:
-        return json.loads(json.dumps(tomllib.load(f)))
+        return tomllib.load(f)
 
 
 def make_capture(cfg: dict):
@@ -22,6 +23,29 @@ def make_capture(cfg: dict):
 
     c = cfg["capture"]
     return Capture(c["left"], c["top"], c["width"], c["height"])
+
+
+def make_log(cfg: dict, args, kind: str) -> SessionLog:
+    if getattr(args, "no_log", False):
+        return SessionLog(None)
+    path = getattr(args, "log", None) or Path(cfg["log"]["dir"]) / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+    print(f"Logging to {path}")
+    return SessionLog(path, cfg["log"]["state_hz"])
+
+
+def make_session(cfg: dict, args, kind: str):
+    from .inputs import DirectInputs, DryRunInputs
+    from .runtime import Session
+
+    inputs = DryRunInputs() if args.dry_run else DirectInputs()
+    return Session(cfg, make_capture(cfg), inputs, make_log(cfg, args, kind))
+
+
+def finish(session) -> None:
+    summary = session.close()
+    print("Session summary:")
+    for key, value in summary.items():
+        print(f"  {key}: {value}")
 
 
 def cmd_watch(cfg: dict, args) -> None:
@@ -49,81 +73,26 @@ def cmd_record(cfg: dict, args) -> None:
         print(f"saved {len(route)} points to {args.route}")
 
 
-def cmd_agent(cfg: dict, args) -> None:
-    from concurrent.futures import ThreadPoolExecutor
+def cmd_record_play(cfg: dict, args) -> None:
+    from .humanlog import InputTap, record_keys
+    from .runtime import record_play_loop
 
-    from .agent import Director, DirectorError
-    from .executor import Executor
-    from .inputs import DirectInputs, DryRunInputs
-
-    inputs = DryRunInputs() if args.dry_run else DirectInputs()
-    notes = Path(args.notes).read_text() if args.notes else ""
-    director = Director(cfg, args.goal, notes)
-    executor = Executor(Brain(cfg), cfg)
-    cap, strip = make_capture(cfg), None
-    tick = cfg["loop"]["tick_seconds"]
-    min_gap = cfg["loop"]["min_seconds_between_taps"]
-    send_screenshot = cfg["agent"]["send_screenshot"]
-    pool = ThreadPoolExecutor(max_workers=1)
-    pending, history, last_tap, last_reason, retry_at = None, [], 0.0, None, 0.0
-    running = None  # description of the directive in progress
-    print(f"Objective: {args.goal}\nRunning. Press Ctrl+C in this window to stop.")
+    tap = InputTap(record_keys(cfg))
+    log = make_log(cfg, args, "human")
+    tap.start()
+    print("Recording your play. Press Ctrl+C in this window to stop.")
     try:
-        while True:
-            state, strip = decode(cap.grab(), strip)
-            if state is None:
-                inputs.release_all()
-                time.sleep(0.5)
-                continue
-            now = time.monotonic()
-
-            if executor.outcome is not None:
-                history.append(f"{running} -> {executor.outcome}")
-                print(f"  outcome: {executor.outcome}")
-                executor.outcome = None
-
-            if executor.idle and pending is None and now >= retry_at:
-                png = None
-                if send_screenshot:
-                    from .capture import screenshot_png
-                    png = screenshot_png()
-                pending = pool.submit(director.next_directive, state, list(history), png)
-
-            if pending is not None and pending.done():
-                try:
-                    d = pending.result()
-                except DirectorError as e:
-                    print(f"director: {e}; retrying in 10s")
-                    retry_at = now + 10
-                else:
-                    running = d.describe() + (f" [{d.note}]" if d.note else "")
-                    print(f"directive: {running}")
-                    if d.action == "done":
-                        break
-                    executor.start(d)
-                pending = None
-
-            decision = executor.step(state)
-            if decision.reason != last_reason:
-                print(f"  {decision.reason}")
-                last_reason = decision.reason
-            inputs.set_held(set(decision.held))
-            if decision.tap and now - last_tap >= min_gap:
-                inputs.tap(decision.tap)
-                executor.on_tap(decision.tap)
-                last_tap = now
-            time.sleep(tick)
+        record_play_loop(make_capture(cfg), tap, log, cfg["loop"]["tick_seconds"])
     except KeyboardInterrupt:
         pass
     finally:
-        inputs.release_all()
-        pool.shutdown(wait=False, cancel_futures=True)
+        tap.stop()
+        log.close()
 
 
 def cmd_run(cfg: dict, args) -> None:
-    from .inputs import DirectInputs, DryRunInputs
+    from .runtime import run_loop
 
-    inputs = DryRunInputs() if args.dry_run else DirectInputs()
     nav = None
     if args.route:
         n = cfg["nav"]
@@ -131,54 +100,70 @@ def cmd_run(cfg: dict, args) -> None:
             route=[tuple(p) for p in json.loads(Path(args.route).read_text())],
             keys=cfg["keys"], aspect=n["aspect"], arrive_distance=n["arrive_distance"], loop=n["loop"],
         )
-    brain = Brain(cfg, nav)
-    cap, strip = make_capture(cfg), None
-    tick = cfg["loop"]["tick_seconds"]
-    min_gap = cfg["loop"]["min_seconds_between_taps"]
-    last_tap, last_reason = 0.0, None
+    session = make_session(cfg, args, "run")
     print("Running. Press Ctrl+C in this window to stop.")
     try:
-        while True:
-            state, strip = decode(cap.grab(), strip)
-            if state is None:
-                # Game hidden, loading screen or addon missing: let go of everything.
-                inputs.release_all()
-                time.sleep(0.5)
-                continue
-            d = brain.decide(state)
-            if d.reason != last_reason:
-                print(d.reason)
-                last_reason = d.reason
-            inputs.set_held(set(d.held))
-            now = time.monotonic()
-            if d.tap and now - last_tap >= min_gap:
-                inputs.tap(d.tap)
-                last_tap = now
-            time.sleep(tick)
+        run_loop(session, Brain(cfg, nav))
     except KeyboardInterrupt:
         pass
     finally:
-        inputs.release_all()
+        finish(session)
+
+
+def cmd_agent(cfg: dict, args) -> None:
+    from .agent import Director, Memory
+    from .executor import Executor
+    from .runtime import agent_loop
+
+    memory = Memory(cfg["agent"]["memory_file"], frozen=args.frozen)
+    notes = Path(args.notes).read_text() if args.notes else ""
+    director = Director(cfg, args.goal, notes, memory)
+    grab_png = None
+    if cfg["agent"]["send_screenshot"]:
+        from .capture import screenshot_png as grab_png
+    session = make_session(cfg, args, "agent")
+    session.log.write("start", goal=args.goal, frozen=args.frozen, model=cfg["agent"]["model"],
+                      lessons=len(memory.lessons))
+    mode = "frozen (not saving new lessons)" if args.frozen else "learning"
+    print(f"Objective: {args.goal}\nMemory: {len(memory.lessons)} lessons, {mode}")
+    print("Running. Press Ctrl+C in this window to stop.")
+    try:
+        agent_loop(session, director, Executor(Brain(cfg), cfg), memory, grab_png)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        finish(session)
 
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="magebot")
     p.add_argument("--config", default="config.toml")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    def add_log_options(parser):
+        parser.add_argument("--log", help="session log file (default: a new file in the log directory)")
+        parser.add_argument("--no-log", action="store_true", help="do not write a session log")
+
     sub.add_parser("watch", help="print the decoded game state")
     r = sub.add_parser("record", help="record a waypoint route while you walk it")
     r.add_argument("route")
     r.add_argument("--spacing", type=float, default=0.005)
-    run = sub.add_parser("run", help="run the bot")
+    rp = sub.add_parser("record-play", help="log your own play (state plus your key and mouse input)")
+    add_log_options(rp)
+    run = sub.add_parser("run", help="run the scripted bot")
     run.add_argument("--route", help="waypoint file from `record`")
     run.add_argument("--dry-run", action="store_true", help="print keys instead of pressing them")
+    add_log_options(run)
     ag = sub.add_parser("agent", help="let Claude direct the character toward a goal")
     ag.add_argument("--goal", required=True, help="what the character should accomplish")
     ag.add_argument("--notes", help="text file with quest steps, coordinates or other knowledge")
+    ag.add_argument("--frozen", action="store_true", help="use saved lessons but do not save new ones (for the live server)")
     ag.add_argument("--dry-run", action="store_true", help="print keys instead of pressing them")
+    add_log_options(ag)
     args = p.parse_args()
     cfg = load_config(args.config)
-    {"watch": cmd_watch, "record": cmd_record, "run": cmd_run, "agent": cmd_agent}[args.cmd](cfg, args)
+    {"watch": cmd_watch, "record": cmd_record, "record-play": cmd_record_play,
+     "run": cmd_run, "agent": cmd_agent}[args.cmd](cfg, args)
 
 
 if __name__ == "__main__":
