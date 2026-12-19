@@ -106,3 +106,117 @@ def test_brain(cfg):
     assert b.decide(state(buffs=all_buffs)).tap == "tab"                             # look for target
     nav = Navigator(route=[(0.4, 0.5)], keys=cfg["keys"])
     assert Brain(cfg, nav).decide(state(buffs=all_buffs, y=0.5, facing=math.pi / 2)).held == {"w"}
+
+
+# --- agent mode ---------------------------------------------------------------
+
+from magebot.agent import Director, DirectiveModel, DirectorError
+from magebot.executor import Directive, Executor
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def make_executor(cfg):
+    clock = Clock()
+    return Executor(Brain(cfg), cfg, clock), clock
+
+
+def test_executor_go_to(cfg):
+    ex, clock = make_executor(cfg)
+    buffs = 0b0011
+    ex.start(Directive("go_to", x=0.4, y=0.5))
+    assert ex.step(state(x=0.5, y=0.5, facing=math.pi / 2, buffs=buffs)).held == {"w"}
+    # Attacked on the way: fights back instead of walking.
+    assert ex.step(state(x=0.45, y=0.5, f1=1 | 8 | 16, f2=1, thp=90, spells=1, buffs=buffs)).tap == "1"
+    ex.step(state(x=0.4, y=0.5, buffs=buffs))
+    assert ex.idle and ex.outcome.startswith("arrived") and ex.brain.nav is None
+
+
+def test_executor_stuck(cfg):
+    ex, clock = make_executor(cfg)
+    s = state(x=0.5, y=0.5, facing=math.pi / 2, buffs=0b0011)
+    ex.start(Directive("go_to", x=0.4, y=0.5))
+    ex.step(s)
+    clock.t = 2
+    assert ex.step(s).tap == "space"
+    clock.t = 7
+    ex.step(s)
+    assert ex.idle and "stuck" in ex.outcome
+
+
+def test_executor_fight_rest_press_wait(cfg):
+    ex, clock = make_executor(cfg)
+    buffs = 0b0011
+    ex.start(Directive("fight"))
+    assert ex.step(state(buffs=buffs)).tap == "tab"
+    assert ex.step(state(f1=1 | 8 | 16, f2=1, thp=50, spells=1, buffs=buffs)).tap == "1"
+    ex.step(state(f1=8 | 32, buffs=buffs))
+    assert ex.idle and ex.outcome.startswith("fight over") and ex.brain.rot["auto_pull"] is False
+
+    ex.start(Directive("fight"))
+    clock.t += 13
+    ex.step(state(buffs=buffs))
+    assert "no enemy found" in ex.outcome
+
+    ex.start(Directive("rest"))
+    assert ex.step(state(mana=40, buffs=buffs)).tap == "6"
+    assert ex.step(state(mana=60, buffs=buffs | 4)).tap is None
+    ex.step(state(mana=95, buffs=buffs | 4))
+    assert ex.outcome.startswith("rested")
+
+    ex.start(Directive("press", key="interact"))
+    assert ex.step(state(buffs=buffs)).tap == "f" and not ex.idle
+    ex.on_tap("f")
+    assert ex.outcome == "pressed interact"
+    ex.start(Directive("press", key="format_disk"))
+    ex.step(state(buffs=buffs))
+    assert "unknown key name" in ex.outcome
+
+    ex.start(Directive("wait", seconds=5))
+    ex.step(state(buffs=buffs))
+    assert not ex.idle
+    clock.t += 5
+    ex.step(state(buffs=buffs))
+    assert ex.outcome == "waited"
+
+    ex.start(Directive("go_to", x=0.1, y=0.1))
+    ex.step(state(f1=4))
+    assert ex.outcome == "character is dead"
+
+
+class FakeClient:
+    """Stands in for anthropic.Anthropic; records the request it was given."""
+
+    def __init__(self, stop_reason="end_turn"):
+        self.beta = self.messages = self
+        self.stop_reason = stop_reason
+
+    def parse(self, **kwargs):
+        self.request = kwargs
+        parsed = DirectiveModel(action="go_to", x=0.4, y=0.5, key="", seconds=0, note="head west")
+        return type("R", (), {"stop_reason": self.stop_reason, "parsed_output": parsed})()
+
+
+def test_director_request_and_result(cfg):
+    cfg["places"] = {"inn": [0.5, 0.6]}
+    client = FakeClient()
+    director = Director(cfg, "reach the inn", notes="The inn sells water.", client=client)
+    d = director.next_directive(state(hp=77), ["fight -> fight over"], png=b"\x89PNG")
+    assert (d.action, d.x, d.y, d.note) == ("go_to", 0.4, 0.5, "head west")
+    r = client.request
+    assert r["model"] == "claude-opus-5-5" and r["output_config"] == {"effort": "low"}
+    assert r["output_format"] is DirectiveModel and r["fallbacks"] == "default"
+    system = r["system"][0]["text"]
+    assert "inn: 0.5, 0.6" in system and "The inn sells water." in system and "interact" in system
+    image, text = r["messages"][0]["content"]
+    assert image["type"] == "image" and image["source"]["media_type"] == "image/png"
+    assert "reach the inn" in text["text"] and "fight -> fight over" in text["text"] and '"hp": 77' in text["text"]
+
+    with pytest.raises(DirectorError):
+        Director(cfg, "x", client=FakeClient(stop_reason="refusal")).next_directive(state(), [])

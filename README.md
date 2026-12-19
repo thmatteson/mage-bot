@@ -44,6 +44,31 @@ Run for real (the game window must have focus; Ctrl+C in the terminal stops it):
 python -m magebot run --route route.json
 ```
 
+## Agent mode
+
+In agent mode Claude chooses what the character does, and the local loop carries it out in real time.
+
+- **Local loop (about 20 times a second):** walking, the combat rotation, buffs, and fighting back when attacked.
+- **Claude (once per directive, every few seconds):** picks one of `go_to`, `fight`, `rest`, `press`, `wait` or `done`, from the decoded state, a shrunken screenshot, and a log of what it already tried.
+
+Sign in to the Claude API once (or set `ANTHROPIC_API_KEY`):
+
+```bash
+ant auth login
+```
+
+Then give it an objective. `--notes` is an optional text file with quest steps or coordinates:
+
+```bash
+python -m magebot agent --goal "Kill boars near the starting camp until level 3" --notes notes.md --dry-run
+```
+
+Drop `--dry-run` to let it press keys. Settings are under `[agent]` in `config.toml`: the model, effort, whether a screenshot is sent, the named keys Claude may press, and time limits per directive. Named map positions go under `[places]`.
+
+Each directive is a paid API call, and the screenshot is sent to the Claude API. Set `send_screenshot = false` to send only the decoded state.
+
+Walking is a straight line with no pathfinding. When the walker reports it is stuck, Claude is told and is expected to route around.
+
 If the strip cannot be decoded (game hidden, loading screen), the bot releases all held keys and waits.
 
 ## Tests
@@ -52,4 +77,4 @@ If the strip cannot be decoded (game hidden, loading screen), the bot releases a
 python -m pytest
 ```
 
-The tests cover decoding from synthetic screenshots, navigation maths and rotation decisions. The addon and live key input have not been tested against a running client.
+The tests cover decoding from synthetic screenshots, navigation maths, rotation decisions, directive execution and the shape of the request sent to Claude. The addon, live key input and live Claude calls have not been tested against a running client.

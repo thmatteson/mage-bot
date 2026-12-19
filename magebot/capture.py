@@ -15,3 +15,15 @@ class Capture:
         """Return the region as an RGB uint8 array."""
         raw = np.asarray(self._sct.grab(self._region))  # BGRA
         return raw[:, :, 2::-1]
+
+
+def screenshot_png(max_width: int = 1100) -> bytes:
+    """Capture the primary monitor, shrink it, and return PNG bytes."""
+    import mss
+    import mss.tools
+
+    with mss.mss() as sct:
+        raw = np.asarray(sct.grab(sct.monitors[1]))
+    step = max(1, -(-raw.shape[1] // max_width))
+    rgb = np.ascontiguousarray(raw[::step, ::step, 2::-1])
+    return mss.tools.to_png(rgb.tobytes(), (rgb.shape[1], rgb.shape[0]))

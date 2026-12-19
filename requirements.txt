@@ -1,3 +1,5 @@
 numpy
 mss
+anthropic
+pydantic
 pydirectinput; sys_platform == "win32"
