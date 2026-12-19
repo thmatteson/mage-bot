@@ -1,0 +1,49 @@
+# Screen region (in pixels) that contains the addon strip. The strip sits in
+# the top-left corner of the game window; the region only needs to cover it.
+[capture]
+left = 0
+top = 0
+width = 600
+height = 120
+
+[loop]
+tick_seconds = 0.05
+min_seconds_between_taps = 0.25
+
+# Keys the bot presses. Spell names here must be bound to these keys in game.
+[keys]
+"Frostbolt" = "1"
+"Fire Blast" = "2"
+"Frost Nova" = "3"
+"Arcane Intellect" = "4"
+"Frost Armor" = "5"
+drink = "6"
+target_enemy = "tab"
+forward = "w"
+turn_left = "a"
+turn_right = "d"
+
+# These lists must be in the same order as the lists at the top of
+# addon/MageBotState/MageBotState.lua.
+[spells]
+order = ["Frostbolt", "Fire Blast", "Frost Nova", "Arcane Intellect", "Frost Armor"]
+
+[buffs]
+order = ["Arcane Intellect", "Frost Armor", "Drink", "Food"]
+
+[debuffs]
+order = ["Frostbolt", "Frost Nova"]
+
+[rotation]
+auto_pull = true            # target and attack enemies when out of combat
+filler = "Frostbolt"
+finisher = "Fire Blast"
+finisher_below_hp = 25
+drink_below_mana = 30
+drink_until_mana = 90
+keep_buffs = ["Arcane Intellect", "Frost Armor"]
+
+[nav]
+aspect = 1.5                # zone map width / height
+arrive_distance = 0.004
+loop = true

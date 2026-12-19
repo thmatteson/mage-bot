@@ -1,0 +1,5 @@
+## Interface: 30300
+## Title: MageBotState
+## Notes: Paints player/target state as a strip of coloured cells for an external screen reader.
+## Version: 0.1
+MageBotState.lua
